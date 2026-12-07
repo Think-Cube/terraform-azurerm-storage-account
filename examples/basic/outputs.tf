@@ -1,4 +1,4 @@
-output "identity_id" {
-  description = "ID of the identity."
-  value       = module.identity.id
+output "blob_endpoint" {
+  description = "Blob endpoint of the account."
+  value       = module.storage_account.primary_endpoints.blob
 }
