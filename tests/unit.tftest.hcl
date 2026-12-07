@@ -107,7 +107,7 @@ run "data_lake_and_sftp" {
     sftp_enabled       = true
     local_user_enabled = true
     data_lake_filesystems = {
-      raw = { aces = [{ type = "group", id = "00000000-0000-0000-0000-000000000001", permissions = "r-x" }] }
+      raw = { aces = [{ type = "user", permissions = "rwx" }, { type = "group", id = "00000000-0000-0000-0000-000000000001", permissions = "r-x" }, { type = "mask", permissions = "r-x" }] }
     }
     containers = { exchange = {} }
     local_users = {
@@ -124,7 +124,7 @@ run "data_lake_and_sftp" {
   }
 
   assert {
-    condition     = one(azurerm_storage_data_lake_gen2_filesystem.this["raw"].ace[*].scope) == "access" && azurerm_storage_account_local_user.this["partner"].permission_scope[0].permissions[0].write
+    condition     = length(azurerm_storage_data_lake_gen2_filesystem.this["raw"].ace) == 3 && alltrue([for ace in azurerm_storage_data_lake_gen2_filesystem.this["raw"].ace : ace.scope == "access"]) && azurerm_storage_account_local_user.this["partner"].permission_scope[0].permissions[0].write && azurerm_storage_account_local_user.this["partner"].ssh_key_enabled
     error_message = "Filesystem ACLs and local user permissions must be applied."
   }
 }
@@ -135,10 +135,10 @@ run "lifecycle_inventory_replication_and_protection" {
   variables {
     managed_identities = { system_assigned = true }
     blob_properties = {
-      versioning_enabled      = true
-      change_feed_enabled     = true
-      restore_days            = 6
-      delete_retention_policy = { days = 7 }
+      versioning_enabled    = true
+      change_feed_enabled   = true
+      restore_days          = 6
+      delete_retention_days = 7
     }
     customer_managed_key = { key_vault_key_id = "https://kv-test.vault.azure.net/keys/storage-cmk" }
     containers           = { logs = {}, inventory = {} }
@@ -341,4 +341,115 @@ run "rejects_invalid_encryption_scope_name" {
   }
 
   expect_failures = [var.encryption_scopes]
+}
+
+# A premium block blob account plans without an access tier, which Azure
+# would reject for this kind.
+run "soft_delete_off_and_premium_block_blobs" {
+  command = plan
+
+  variables {
+    account_kind             = "BlockBlobStorage"
+    account_tier             = "Premium"
+    account_replication_type = "LRS"
+    blob_properties          = { delete_retention_days = 0, container_delete_retention_days = 0 }
+    share_properties         = { retention_days = 0 }
+  }
+
+  assert {
+    condition     = length(azurerm_storage_account.this.blob_properties[0].delete_retention_policy) == 0 && length(azurerm_storage_account.this.blob_properties[0].container_delete_retention_policy) == 0 && length(azurerm_storage_account.this.share_properties[0].retention_policy) == 0
+    error_message = "A retention of 0 days must turn soft delete off."
+  }
+}
+
+run "password_only_local_user_and_short_container_name" {
+  command = plan
+
+  variables {
+    is_hns_enabled     = true
+    local_user_enabled = true
+    containers         = { a-b = {} }
+    local_users = {
+      partner = {
+        ssh_password_enabled = true
+        permission_scopes    = [{ service = "blob", resource_name = "a-b", read = true }]
+      }
+    }
+  }
+
+  assert {
+    condition     = !azurerm_storage_account_local_user.this["partner"].ssh_key_enabled && azurerm_storage_account_local_user.this["partner"].ssh_password_enabled
+    error_message = "A user without keys must have key sign-in off and a password."
+  }
+
+  assert {
+    condition     = azurerm_storage_container.this["a-b"].name == "a-b"
+    error_message = "A three-character name with a hyphen must be accepted."
+  }
+}
+
+run "rejects_archive_on_zone_redundant_account" {
+  command = plan
+
+  variables {
+    management_policy_rules = {
+      archive = { base_blob = { tier_to_archive_after_days_since_modification_greater_than = 90 } }
+    }
+  }
+
+  expect_failures = [var.management_policy_rules]
+}
+
+run "rejects_access_tier_on_block_blob_account" {
+  command = plan
+
+  variables {
+    account_kind = "BlockBlobStorage"
+    account_tier = "Premium"
+    access_tier  = "Hot"
+  }
+
+  expect_failures = [var.access_tier]
+}
+
+run "rejects_zone_redundant_blob_storage_account" {
+  command = plan
+
+  variables {
+    account_kind = "BlobStorage"
+  }
+
+  expect_failures = [var.account_replication_type]
+}
+
+run "rejects_tls_1_3" {
+  command = plan
+
+  variables {
+    min_tls_version = "TLS1_3"
+  }
+
+  expect_failures = [var.min_tls_version]
+}
+
+run "rejects_too_long_container_name" {
+  command = plan
+
+  variables {
+    containers = { long = { name = "a-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }
+  }
+
+  expect_failures = [var.containers]
+}
+
+run "rejects_local_user_without_sign_in" {
+  command = plan
+
+  variables {
+    is_hns_enabled     = true
+    local_user_enabled = true
+    local_users        = { nobody = {} }
+  }
+
+  expect_failures = [var.local_users]
 }

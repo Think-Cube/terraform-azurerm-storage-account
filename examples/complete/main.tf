@@ -118,7 +118,7 @@ module "storage_account" {
     change_feed_enabled           = true
     change_feed_retention_in_days = 30
     restore_days                  = 13
-    delete_retention_policy       = { days = 14 }
+    delete_retention_days         = 14
     last_access_time_enabled      = true
   }
 
@@ -130,11 +130,11 @@ module "storage_account" {
   }
 
   management_policy_rules = {
-    cool-and-archive-documents = {
+    cool-documents = {
       prefix_match = ["documents/"]
       base_blob = {
         tier_to_cool_after_days_since_last_access_time_greater_than = 30
-        tier_to_archive_after_days_since_modification_greater_than  = 180
+        tier_to_cold_after_days_since_modification_greater_than     = 180
       }
       version = { delete_after_days_since_creation = 90 }
     }

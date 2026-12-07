@@ -62,17 +62,26 @@ variable "account_replication_type" {
     condition     = contains(["LRS", "ZRS", "GRS", "RAGRS", "GZRS", "RAGZRS"], var.account_replication_type)
     error_message = "account_replication_type must be LRS, ZRS, GRS, RAGRS, GZRS or RAGZRS."
   }
+
+  validation {
+    condition     = var.account_kind != "BlobStorage" || contains(["LRS", "GRS", "RAGRS"], var.account_replication_type)
+    error_message = "BlobStorage accounts take LRS, GRS or RAGRS replication."
+  }
 }
 
 variable "access_tier" {
-  description = "Default access tier of blobs: `Hot` (default), `Cool`, `Cold`, or `Premium` for premium accounts."
+  description = "Default access tier of blobs: `Hot`, `Cool`, `Cold`, or `Premium` for premium accounts. `null` (default) lets Azure choose, which is `Hot` where a tier applies; `BlockBlobStorage` and `Storage` accounts take no tier."
   type        = string
-  default     = "Hot"
-  nullable    = false
+  default     = null
 
   validation {
-    condition     = contains(["Hot", "Cool", "Cold", "Premium"], var.access_tier)
+    condition     = var.access_tier == null || contains(["Hot", "Cool", "Cold", "Premium"], coalesce(var.access_tier, "-"))
     error_message = "access_tier must be Hot, Cool, Cold or Premium."
+  }
+
+  validation {
+    condition     = var.access_tier == null || contains(["StorageV2", "BlobStorage", "FileStorage"], var.account_kind)
+    error_message = "access_tier applies only to StorageV2, BlobStorage and FileStorage accounts; leave it null for others."
   }
 }
 
@@ -108,14 +117,14 @@ variable "https_traffic_only_enabled" {
 }
 
 variable "min_tls_version" {
-  description = "Minimum TLS version: `TLS1_2` (default) or `TLS1_3`."
+  description = "Minimum TLS version. Only `TLS1_2` is accepted by every supported azurerm version; older versions are retired by Azure."
   type        = string
   default     = "TLS1_2"
   nullable    = false
 
   validation {
-    condition     = contains(["TLS1_2", "TLS1_3"], var.min_tls_version)
-    error_message = "min_tls_version must be TLS1_2 or TLS1_3."
+    condition     = var.min_tls_version == "TLS1_2"
+    error_message = "min_tls_version must be TLS1_2."
   }
 }
 
@@ -306,18 +315,16 @@ variable "network_rules" {
 variable "blob_properties" {
   description = <<-EOT
     Blob service settings; `null` leaves the service at Azure's defaults. By default, deleted blobs and containers are kept for 7 days:
-    - `delete_retention_policy`: `days` (1-365, default 7) and `permanent_delete_enabled`; `null` turns blob soft delete off.
-    - `container_delete_retention_days`: 1-365 (default 7); `null` turns container soft delete off.
+    - `delete_retention_days`: keep deleted blobs for 1-365 days (default 7), or `0` to turn blob soft delete off; `permanent_delete_enabled` allows deleting soft-deleted blobs before then.
+    - `container_delete_retention_days`: 1-365 (default 7), or `0` to turn container soft delete off.
     - `versioning_enabled`, `change_feed_enabled` and `change_feed_retention_in_days` (1-146000).
     - `restore_days`: point-in-time restore window; needs versioning, the change feed and a longer delete retention.
     - `last_access_time_enabled`: track access for lifecycle rules based on it.
     - `default_service_version` and up to five `cors_rules`.
   EOT
   type = object({
-    delete_retention_policy = optional(object({
-      days                     = optional(number, 7)
-      permanent_delete_enabled = optional(bool, false)
-    }), {})
+    delete_retention_days           = optional(number, 7)
+    permanent_delete_enabled        = optional(bool, false)
     container_delete_retention_days = optional(number, 7)
     versioning_enabled              = optional(bool, false)
     change_feed_enabled             = optional(bool, false)
@@ -338,9 +345,17 @@ variable "blob_properties" {
   validation {
     condition = var.blob_properties == null || try(var.blob_properties.restore_days, null) == null || (
       try(var.blob_properties.versioning_enabled, false) && try(var.blob_properties.change_feed_enabled, false) &&
-      try(var.blob_properties.delete_retention_policy.days, 0) > try(var.blob_properties.restore_days, 0)
+      try(var.blob_properties.delete_retention_days, 0) > try(var.blob_properties.restore_days, 0)
     )
     error_message = "restore_days needs versioning_enabled, change_feed_enabled and a delete retention longer than the restore window."
+  }
+
+  validation {
+    condition = var.blob_properties == null || alltrue([
+      for days in [try(var.blob_properties.delete_retention_days, 0), try(var.blob_properties.container_delete_retention_days, 0)] :
+      days == 0 || (days >= 1 && days <= 365)
+    ])
+    error_message = "Blob and container delete retention must be 0 (off) or 1-365 days."
   }
 
   validation {
@@ -352,7 +367,7 @@ variable "blob_properties" {
 variable "share_properties" {
   description = <<-EOT
     File service settings:
-    - `retention_days`: keep deleted shares for 1-365 days (default 7); `null` turns share soft delete off.
+    - `retention_days`: keep deleted shares for 1-365 days (default 7), or `0` to turn share soft delete off.
     - `smb`: `versions` (`SMB2.1`, `SMB3.0`, `SMB3.1.1`), `authentication_types` (`NTLMv2`, `Kerberos`), `kerberos_ticket_encryption_type` (`RC4-HMAC`, `AES-256`), `channel_encryption_type` (`AES-128-CCM`, `AES-128-GCM`, `AES-256-GCM`) and `multichannel_enabled` for premium shares.
     - Up to five `cors_rules`.
   EOT
@@ -415,7 +430,7 @@ variable "custom_domain" {
 variable "immutability_policy" {
   description = <<-EOT
     Account-level immutability (WORM) that applies to every blob unless a container sets its own:
-    - `state`: `Disabled`, `Unlocked` or `Locked`. A locked policy can never be removed or shortened.
+    - `state`: `Disabled`, `Unlocked` or `Locked`. Azure creates accounts with an unlocked policy only: deploy `Unlocked` first and change it to `Locked` in a later apply. A locked policy can never be removed or shortened.
     - `period_since_creation_in_days` and `allow_protected_append_writes`.
     Needs `blob_properties.versioning_enabled`. Changing it from null creates a new account.
   EOT
@@ -591,7 +606,13 @@ variable "containers" {
   nullable = false
 
   validation {
-    condition     = alltrue([for key, container in var.containers : can(regex("^[a-z0-9](?:[a-z0-9]|-[a-z0-9]){2,62}$", coalesce(container.name, key))) || coalesce(container.name, key) == "$web"])
+    condition = alltrue([
+      for key, container in var.containers :
+      coalesce(container.name, key) == "$web" || (
+        length(coalesce(container.name, key)) >= 3 && length(coalesce(container.name, key)) <= 63 &&
+        can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", coalesce(container.name, key)))
+      )
+    ])
     error_message = "A container name must be 3-63 lowercase letters, digits and single hyphens, starting and ending with a letter or digit."
   }
 
@@ -610,7 +631,7 @@ variable "data_lake_filesystems" {
   description = <<-EOT
     Data Lake Storage Gen2 filesystems, keyed by any name that stays stable; need `is_hns_enabled`:
     - `name`: defaults to the key. `owner`, `group`, `default_encryption_scope` and `properties`.
-    - `aces`: POSIX access control entries with `type` (`user`, `group`, `mask`, `other`), `permissions` such as `rwx`, optional `id` and `scope` (`access` or `default`).
+    - `aces`: POSIX access control entries with `type` (`user`, `group`, `mask`, `other`), `permissions` such as `rwx`, optional `id` and `scope` (`access` or `default`). The list replaces the root ACL, so include the owning user, owning group and `other` entries (without `id`), and a `mask` when adding named users or groups. An empty list leaves the existing ACL unchanged; to remove an entry, keep a non-empty list without it.
   EOT
   type = map(object({
     name                     = optional(string)
@@ -705,13 +726,14 @@ variable "local_users" {
   description = <<-EOT
     Local users that sign in over SFTP or SMB, keyed by any name that stays stable; need `local_user_enabled`:
     - `name`: defaults to the key. `home_directory`.
-    - `ssh_key_enabled` with `ssh_authorized_keys` (`key`, `description`), or `ssh_password_enabled` for a generated password in the `local_user_passwords` output.
+    - `ssh_authorized_keys` (`key`, `description`): public keys of type `ssh-ed25519`, or `ssh-rsa` of 2048 bits or more. `ssh_key_enabled` defaults to whether keys are given.
+    - `ssh_password_enabled`: generate a password, returned in the `local_user_passwords` output.
     - `permission_scopes`: per container or share, with `service` (`blob` or `file`), `resource_name` and `create`, `delete`, `list`, `read`, `write`.
   EOT
   type = map(object({
     name                 = optional(string)
     home_directory       = optional(string)
-    ssh_key_enabled      = optional(bool, true)
+    ssh_key_enabled      = optional(bool)
     ssh_password_enabled = optional(bool, false)
     ssh_authorized_keys = optional(list(object({
       key         = string
@@ -738,6 +760,19 @@ variable "local_users" {
   validation {
     condition     = alltrue(flatten([for user in values(var.local_users) : [for scope in user.permission_scopes : contains(["blob", "file"], scope.service)]]))
     error_message = "A local user permission scope service must be blob or file."
+  }
+
+  validation {
+    condition = alltrue([
+      for user in values(var.local_users) :
+      user.ssh_key_enabled == null || (coalesce(user.ssh_key_enabled, false) == (length(user.ssh_authorized_keys) > 0))
+    ])
+    error_message = "A local user with ssh_key_enabled needs ssh_authorized_keys, and keys need ssh_key_enabled."
+  }
+
+  validation {
+    condition     = alltrue([for user in values(var.local_users) : length(user.ssh_authorized_keys) > 0 || user.ssh_password_enabled])
+    error_message = "A local user needs ssh_authorized_keys or ssh_password_enabled to sign in."
   }
 }
 
@@ -801,6 +836,23 @@ variable "management_policy_rules" {
     condition     = alltrue(flatten([for rule in values(var.management_policy_rules) : [for type in rule.blob_types : contains(["blockBlob", "appendBlob"], type)]]))
     error_message = "Lifecycle rule blob_types may contain blockBlob and appendBlob."
   }
+
+  # The archive tier exists only for locally and geo-redundant accounts.
+  validation {
+    condition = contains(["LRS", "GRS", "RAGRS"], var.account_replication_type) || alltrue([
+      for rule in values(var.management_policy_rules) : alltrue([
+        try(rule.base_blob.tier_to_archive_after_days_since_modification_greater_than, null) == null,
+        try(rule.base_blob.tier_to_archive_after_days_since_last_access_time_greater_than, null) == null,
+        try(rule.base_blob.tier_to_archive_after_days_since_creation_greater_than, null) == null,
+        try(rule.base_blob.tier_to_archive_after_days_since_last_tier_change_greater_than, null) == null,
+        try(rule.snapshot.change_tier_to_archive_after_days_since_creation, null) == null,
+        try(rule.snapshot.tier_to_archive_after_days_since_last_tier_change_greater_than, null) == null,
+        try(rule.version.change_tier_to_archive_after_days_since_creation, null) == null,
+        try(rule.version.tier_to_archive_after_days_since_last_tier_change_greater_than, null) == null,
+      ])
+    ])
+    error_message = "Archive actions need account_replication_type LRS, GRS or RAGRS; zone-redundant accounts have no archive tier. Use the cold tier instead."
+  }
 }
 
 variable "blob_inventory_rules" {
@@ -841,7 +893,7 @@ variable "object_replications" {
   description = <<-EOT
     Asynchronous copies of blobs to other accounts, keyed by any name that stays stable. Both accounts need blob versioning, and this one the change feed:
     - `destination_storage_account_id` and `metrics_enabled`.
-    - `rules`: `source_container_name`, `destination_container_name`, optional `copy_blobs_created_after` (`OnlyNewObjects`, `Everything` or a date) and `filter_out_blobs_with_prefix`.
+    - `rules`: `source_container_name`, `destination_container_name`, optional `copy_blobs_created_after` (`OnlyNewObjects`, `Everything` or a date) and `filter_out_blobs_with_prefix`. Despite its name, the provider's prefix filter selects the blobs to copy: only blobs whose names start with one of the prefixes are replicated.
   EOT
   type = map(object({
     destination_storage_account_id = string
@@ -959,7 +1011,7 @@ variable "diagnostic_settings" {
 variable "lock" {
   description = <<-EOT
     Management lock on the account:
-    - `kind`: `CanNotDelete` or `ReadOnly`. ReadOnly also blocks listing keys and many data operations through the portal.
+    - `kind`: `CanNotDelete` or `ReadOnly`. ReadOnly also blocks listing keys and many data operations through the portal. With a ReadOnly lock already in place, changes under the account need three applies: remove the lock, make the changes, then restore the lock.
     - `name`: lock name; defaults to `lock-<kind>`.
     - `notes`: why the lock exists.
   EOT

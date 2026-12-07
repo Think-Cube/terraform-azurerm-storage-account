@@ -21,14 +21,14 @@ output "primary_endpoints" {
 }
 
 output "secondary_endpoints" {
-  description = "Secondary endpoints for read-access geo-redundant accounts, or null values otherwise."
+  description = "Secondary endpoints of read-access geo-redundant accounts; an unavailable endpoint is null."
   value = {
-    blob  = azurerm_storage_account.this.secondary_blob_endpoint
-    dfs   = azurerm_storage_account.this.secondary_dfs_endpoint
-    file  = azurerm_storage_account.this.secondary_file_endpoint
-    queue = azurerm_storage_account.this.secondary_queue_endpoint
-    table = azurerm_storage_account.this.secondary_table_endpoint
-    web   = azurerm_storage_account.this.secondary_web_endpoint
+    blob  = azurerm_storage_account.this.secondary_blob_endpoint == "" ? null : azurerm_storage_account.this.secondary_blob_endpoint
+    dfs   = azurerm_storage_account.this.secondary_dfs_endpoint == "" ? null : azurerm_storage_account.this.secondary_dfs_endpoint
+    file  = azurerm_storage_account.this.secondary_file_endpoint == "" ? null : azurerm_storage_account.this.secondary_file_endpoint
+    queue = azurerm_storage_account.this.secondary_queue_endpoint == "" ? null : azurerm_storage_account.this.secondary_queue_endpoint
+    table = azurerm_storage_account.this.secondary_table_endpoint == "" ? null : azurerm_storage_account.this.secondary_table_endpoint
+    web   = azurerm_storage_account.this.secondary_web_endpoint == "" ? null : azurerm_storage_account.this.secondary_web_endpoint
   }
 }
 

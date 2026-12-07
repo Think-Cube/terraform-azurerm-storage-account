@@ -36,17 +36,34 @@ module "storage_account" {
   sftp_enabled       = true
   local_user_enabled = true
 
+  # Creating the filesystems calls the Data Lake endpoint, so the address that
+  # runs Terraform must be in this list too, or run from a network with a
+  # private endpoint to the account.
   public_network_access_enabled = true
   network_rules = {
-    ip_rules = var.partner_ip_ranges
+    ip_rules = setunion(var.partner_ip_ranges, var.deployer_ip_ranges)
   }
 
+  # Each list replaces the root ACL, so it lists the owner, the owning group,
+  # everyone else and a mask besides the analytics group.
   data_lake_filesystems = {
     raw = {
-      aces = [{ type = "group", id = var.analytics_group_object_id, permissions = "r-x" }]
+      aces = [
+        { type = "user", permissions = "rwx" },
+        { type = "group", permissions = "r-x" },
+        { type = "group", id = var.analytics_group_object_id, permissions = "r-x" },
+        { type = "mask", permissions = "r-x" },
+        { type = "other", permissions = "---" },
+      ]
     }
     curated = {
-      aces = [{ type = "group", id = var.analytics_group_object_id, permissions = "rwx" }]
+      aces = [
+        { type = "user", permissions = "rwx" },
+        { type = "group", permissions = "r-x" },
+        { type = "group", id = var.analytics_group_object_id, permissions = "rwx" },
+        { type = "mask", permissions = "rwx" },
+        { type = "other", permissions = "---" },
+      ]
     }
   }
 

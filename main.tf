@@ -86,16 +86,16 @@ resource "azurerm_storage_account" "this" {
       last_access_time_enabled      = blob_properties.value.last_access_time_enabled
 
       dynamic "delete_retention_policy" {
-        for_each = blob_properties.value.delete_retention_policy == null ? [] : [blob_properties.value.delete_retention_policy]
+        for_each = blob_properties.value.delete_retention_days == 0 ? [] : [blob_properties.value]
 
         content {
-          days                     = delete_retention_policy.value.days
+          days                     = delete_retention_policy.value.delete_retention_days
           permanent_delete_enabled = delete_retention_policy.value.permanent_delete_enabled
         }
       }
 
       dynamic "container_delete_retention_policy" {
-        for_each = blob_properties.value.container_delete_retention_days == null ? [] : [blob_properties.value.container_delete_retention_days]
+        for_each = blob_properties.value.container_delete_retention_days == 0 ? [] : [blob_properties.value.container_delete_retention_days]
 
         content {
           days = container_delete_retention_policy.value
@@ -129,7 +129,7 @@ resource "azurerm_storage_account" "this" {
 
     content {
       dynamic "retention_policy" {
-        for_each = share_properties.value.retention_days == null ? [] : [share_properties.value.retention_days]
+        for_each = share_properties.value.retention_days == 0 ? [] : [share_properties.value.retention_days]
 
         content {
           days = retention_policy.value
@@ -244,12 +244,22 @@ resource "azurerm_storage_account_static_website" "this" {
   storage_account_id = azurerm_storage_account.this.id
   index_document     = var.static_website.index_document
   error_404_document = var.static_website.error_404_document
+
+  # Data-plane calls need the private endpoints and data roles; a $web container
+  # managed in containers must exist before Azure would create its own.
+  depends_on = [
+    azurerm_private_endpoint.this,
+    azurerm_role_assignment.this,
+    azurerm_storage_container.this,
+  ]
 }
 
 resource "azurerm_storage_account_queue_properties" "this" {
   count = var.queue_properties == null ? 0 : 1
 
   storage_account_id = azurerm_storage_account.this.id
+
+  depends_on = [azurerm_private_endpoint.this, azurerm_role_assignment.this]
 
   dynamic "logging" {
     for_each = var.queue_properties.logging == null ? [] : [var.queue_properties.logging]
@@ -300,6 +310,8 @@ resource "azurerm_storage_account_table_properties" "this" {
   count = var.table_properties == null ? 0 : 1
 
   storage_account_id = azurerm_storage_account.this.id
+
+  depends_on = [azurerm_private_endpoint.this, azurerm_role_assignment.this]
 
   dynamic "logging" {
     for_each = var.table_properties.logging == null ? [] : [var.table_properties.logging]
@@ -400,7 +412,13 @@ resource "azurerm_storage_data_lake_gen2_filesystem" "this" {
     }
   }
 
-  depends_on = [azurerm_storage_encryption_scope.this]
+  # The filesystem API is a data-plane call: it needs the private endpoints and
+  # the data roles granted in the same run.
+  depends_on = [
+    azurerm_storage_encryption_scope.this,
+    azurerm_private_endpoint.this,
+    azurerm_role_assignment.this,
+  ]
 }
 
 resource "azurerm_storage_share" "this" {
@@ -471,7 +489,7 @@ resource "azurerm_storage_account_local_user" "this" {
   name                 = coalesce(each.value.name, each.key)
   storage_account_id   = azurerm_storage_account.this.id
   home_directory       = each.value.home_directory
-  ssh_key_enabled      = each.value.ssh_key_enabled
+  ssh_key_enabled      = coalesce(each.value.ssh_key_enabled, length(each.value.ssh_authorized_keys) > 0)
   ssh_password_enabled = each.value.ssh_password_enabled
 
   dynamic "ssh_authorized_key" {
